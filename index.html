@@ -710,7 +710,7 @@ window.__APPS_B64={
        (A4 con márgenes de 10 mm, o lo que indique @page), mismo ancho de texto, cortes entre líneas o filas,
        sin partir imágenes ni bloques marcados «no cortar», y el encabezado de la tabla se repite en la página siguiente */
     function geometria(d) {
-      var w = d.defaultView, g = { pw: 210, ph: 297, mt: 10, mr: 10, mb: 10, ml: 10 };
+      var w = d.defaultView, g = { pw: 215.9, ph: 279.4, mt: 10, mr: 10, mb: 10, ml: 10 };   /* hoja Carta con márgenes de 10 mm, como «Guardar como PDF» del celular (si el módulo no indica otra con @page) */
       var SZ = { a3: [297, 420], a4: [210, 297], a5: [148, 210], b4: [250, 353], b5: [176, 250], letter: [215.9, 279.4], legal: [215.9, 355.6], ledger: [279.4, 431.8] };
       var mm = function (v) { var m = /^(-?[\d.]+)(mm|cm|in|px|pt|pc|q)?$/i.exec(String(v || '').trim()); if (!m) return null; var n = +m[1], u = (m[2] || 'px').toLowerCase();
         return u === 'mm' ? n : u === 'cm' ? n * 10 : u === 'in' ? n * 25.4 : u === 'pt' ? n * 25.4 / 72 : u === 'pc' ? n * 25.4 / 6 : u === 'q' ? n / 4 : n * 25.4 / 96; };
@@ -731,6 +731,27 @@ window.__APPS_B64={
       [].forEach.call(d.styleSheets, function (ss) { try { recorrer(ss.cssRules); } catch (e) {} });
       return g;
     }
+    /* Al imprimir («Guardar como PDF») no salen los colores de fondo: solo textos, bordes e imágenes. Los textos muy claros
+       (p. ej. blancos sobre fondo oscuro) se oscurecen igual que lo hace el navegador, para que se lean sobre la hoja blanca.
+       Lo marcado con print-color-adjust: exact sí conserva su fondo, como al imprimir. */
+    function sinFondos(d, w) {
+      var cambios = [];
+      [].forEach.call(d.querySelectorAll('*'), function (el) {
+        var cs = w.getComputedStyle(el); if (/exact/.test(cs.printColorAdjust || cs.webkitPrintColorAdjust || '')) return;
+        var c = /rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)(?:,\s*([\d.]+))?/.exec(cs.color), col = null;
+        if (c) { var r = +c[1], gg = +c[2], b = +c[3], a = c[4] == null ? 1 : +c[4];
+          if ((255 - r) * (255 - r) + (255 - gg) * (255 - gg) + (255 - b) * (255 - b) <= 65025) {
+            var v = Math.max(r, gg, b) / 255.99, m = v ? Math.max(0, (v - 0.33) / v) : 0;
+            col = 'rgba(' + Math.floor(m * r) + ',' + Math.floor(m * gg) + ',' + Math.floor(m * b) + ',' + a + ')';
+          } }
+        cambios.push([el, cs.backgroundColor !== 'rgba(0, 0, 0, 0)', cs.backgroundImage !== 'none', col]);
+      });
+      cambios.forEach(function (x) {
+        if (x[1]) x[0].style.setProperty('background-color', 'transparent', 'important');
+        if (x[2]) x[0].style.setProperty('background-image', 'none', 'important');
+        if (x[3]) x[0].style.setProperty('color', x[3], 'important');
+      });
+    }
     function objFit(d, w) {
       /* html2canvas no entiende «object-fit»: esas imágenes pasan a fondo con el mismo ajuste, para que se vean igual que al imprimir */
       [].forEach.call(d.querySelectorAll('img'), function (im) { try {
@@ -749,6 +770,7 @@ window.__APPS_B64={
       var pausa = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
       /* el PDF hecho desde el celular queda igual al del computador (sin los ajustes de pantalla del celular) */
       d.documentElement.className = d.documentElement.className.replace(/(^|\s)(pg-movil|m-[\w-]+)(?=\s|$)/g, ' ');
+      sinFondos(d, w);
       var g = geometria(d), PX = 96 / 25.4, CW = Math.round((g.pw - g.ml - g.mr) * PX), CH = (g.ph - g.mt - g.mb) * PX;
       var ancho = function (a) { f.style.width = a + 'px'; var s = d.getElementById('pg-ancho') || d.head.appendChild(d.createElement('style')); s.id = 'pg-ancho'; s.textContent = 'html,body{width:' + a + 'px!important}'; };
       ancho(CW); await pausa(80);
@@ -876,6 +898,7 @@ window.__APPS_B64={
     /* ver el PDF dentro de la app (mismo PDF que se comparte), con zoom y botón para descargarlo */
     function visor() {
       if (!window.__pgVerPdf) { var code = ''; try { code = parent.document.getElementById('pg-visorpdf-js').textContent; } catch (e) {}
+        if (!code) { var own = document.getElementById('pg-visorpdf-js'); if (own) code = own.textContent; }   /* archivo individual: el visor va incluido en el mismo archivo */
         if (code) { var sc = document.createElement('script'); sc.text = code; document.head.appendChild(sc); } }
       return window.__pgVerPdf;
     }
