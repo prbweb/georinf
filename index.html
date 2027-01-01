@@ -2294,6 +2294,7 @@ html,body{overflow:hidden}
   css.textContent =
     '#pgVisor{position:fixed;inset:0;z-index:2147483000;background:#0b1220;display:flex;flex-direction:column;font-family:"Segoe UI",system-ui,Roboto,Arial,sans-serif;color:#e7edf7}' +
     '#pgVisor header{display:flex;align-items:center;gap:8px;padding:10px 10px;border-bottom:1px solid #243049;background:#0f172a;flex:none}' +
+    '#pgVisor>header{display:flex!important;visibility:visible!important}' +   /* algunos módulos en el celular ocultan sus «header» (p. ej. Revisión de Motores): la barra del visor siempre se ve */
     '#pgVisor header b{flex:1;min-width:0;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
     '#pgVisor header button{border:1px solid #243049;background:#152238;color:#e7edf7;border-radius:10px;min-width:40px;height:40px;padding:0 10px;font:600 15px inherit;cursor:pointer}' +
     '#pgVisor header button.pri{background:#1d4ed8;border-color:#1d4ed8}' +
@@ -2311,7 +2312,14 @@ html,body{overflow:hidden}
     var bd = ov.querySelector('[data-d]'); bd.dataset.dsBtn = '1'; bd.__dsPdf = bd;   /* sin botón «Doc simple» al lado */
     document.body.appendChild(ov);
     var cuerpo = ov.querySelector('.pv-body'), zoom = 1, pdf = null, url = URL.createObjectURL(blob);
-    ov.querySelector('[data-x]').onclick = function () { ov.remove(); setTimeout(function () { URL.revokeObjectURL(url); }, 1000); };
+    /* cerrar: con la flecha ‹, con Esc o con el botón «atrás» del celular */
+    var cerrado = false, conHist = false;
+    function cerrar() { if (cerrado) return; cerrado = true; window.removeEventListener('popstate', alVolver); document.removeEventListener('keydown', tecla, true); ov.remove(); setTimeout(function () { URL.revokeObjectURL(url); }, 1000); }
+    function alVolver() { conHist = false; cerrar(); }
+    function tecla(e) { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); ov.querySelector('[data-x]').click(); } }
+    try { history.pushState({ pgVisor: 1 }, ''); conHist = true; window.addEventListener('popstate', alVolver); } catch (e) {}
+    document.addEventListener('keydown', tecla, true);
+    ov.querySelector('[data-x]').onclick = function () { if (conHist) { conHist = false; try { history.back(); } catch (e) {} } cerrar(); };
     ov.querySelector('[data-d]').onclick = function () {
       var a = document.createElement('a'); a.href = url; a.download = (nombre || 'documento') + '.pdf';
       document.body.appendChild(a); a.click(); a.remove();
@@ -3074,6 +3082,8 @@ function getFrame(id){
   f.setAttribute('allow','camera; fullscreen; clipboard-write; geolocation; web-share');
   $('#loader').classList.add('on');
   f.addEventListener('load',()=>$('#loader').classList.remove('on'),{once:true});
+  /* última vez que se tocó la pantalla dentro del módulo (para no recargarlo mientras se está usando) */
+  f.addEventListener('load',()=>{try{const d=f.contentDocument;['pointerdown','touchstart','keydown','wheel','scroll','input'].forEach(ev=>d.addEventListener(ev,()=>{window.__pgUltToque=Date.now()},{capture:true,passive:true}))}catch(e){}});
   __pgStore.ready.then(()=>{f.srcdoc=fuenteApp(id)});   /* el módulo se carga cuando los datos ya están leídos de IndexedDB */
   $('#stage').appendChild(f);
   frames[id]=f;
@@ -3134,6 +3144,14 @@ function pgAutoGuardar(){
   if(Date.now()-pgAutoUlt<3000)return;pgAutoUlt=Date.now();
   Object.keys(frames).forEach(id=>{try{const w=frames[id]&&frames[id].contentWindow;if(w&&typeof w.__pgAutoGuardar==='function')w.__pgAutoGuardar()}catch(e){}});
 }
+/* al pasar a segundo plano, los módulos que no están en pantalla se descargan de la memoria (se vuelven a abrir al entrar a ellos).
+   Así el celular no cierra la app por falta de memoria mientras se usa otra aplicación, y al volver se sigue en el mismo módulo */
+let pgLiberarT=null;
+document.addEventListener('visibilitychange',()=>{
+  clearTimeout(pgLiberarT);
+  if(document.visibilityState!=='hidden')return;
+  pgLiberarT=setTimeout(()=>{if(document.visibilityState!=='hidden')return;Object.keys(frames).forEach(id=>{if(id===current||id==='mapa')return;try{frames[id].remove()}catch(e){}delete frames[id]})},4000);
+});
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')pgAutoGuardar();else{const a=document.getElementById('pg-aviso-act');if(a&&!a.__t2v){a.__t2v=1;setTimeout(()=>{a.style.opacity='0';a.__t2v=0},1200)}}});
 window.addEventListener('pagehide',pgAutoGuardar);
 window.addEventListener('beforeunload',pgAutoGuardar);
@@ -4101,10 +4119,26 @@ if (typeof module !== 'undefined') module.exports = PGS_CORE;
       return [].some.call(d.querySelectorAll('button'), function (b) { return /^(💾\s*)?Guardar/.test((b.textContent || '').trim()) && !b.disabled && b.offsetParent; });
     } catch (e) { return false; }
   }
+  /* ¿hay una ventana abierta en el módulo? (lista de registros, PDF, menú, foto ampliada, formulario emergente…) */
+  function ventanaAbierta() {
+    try {
+      var w = frames[current].contentWindow, d = w.document, W = w.innerWidth, H = w.innerHeight, hay = false;
+      [].forEach.call(d.body.querySelectorAll('*'), function (el) {
+        if (hay || el.offsetParent === undefined) return;
+        var cs = w.getComputedStyle(el); if (cs.position !== 'fixed' || cs.display === 'none' || cs.visibility === 'hidden' || +cs.opacity === 0) return;
+        var r = el.getBoundingClientRect(); if (r.width * r.height > W * H * 0.3 && r.right > 0 && r.bottom > 0 && r.left < W && r.top < H) hay = true;
+      });
+      return hay;
+    } catch (e) { return false; }
+  }
+  var volvioEn = 0;
+  document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') volvioEn = Date.now(); });
   function aplicarAjenos() {
     clearTimeout(tAjenos);
     if (!cambiosAjenos || !current || !frames[current]) return;
-    if (editandoModulo()) { tAjenos = setTimeout(aplicarAjenos, 5000); return; }
+    /* el módulo abierto se actualiza solo cuando está tranquilo: sin escribir, sin ventanas abiertas, sin tocar la pantalla por 45 s
+       y no recién vuelto de otra aplicación; así no se sale de lo que se estaba viendo */
+    if (document.visibilityState === 'hidden' || editandoModulo() || ventanaAbierta() || Date.now() - (window.__pgUltToque || 0) < 45000 || Date.now() - volvioEn < 45000) { tAjenos = setTimeout(aplicarAjenos, 5000); return; }
     cambiosAjenos = false;
     try { pgRecargar(current); } catch (e) {}
   }
